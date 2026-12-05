@@ -11,11 +11,12 @@ Add the plugin to your global OpenCode config:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["@distlang/opencode-plugin"]
+  "plugins": ["@distlang/opencode-plugin@latest"]
 }
 ```
 
-OpenCode installs npm plugins automatically with Bun at startup.
+This version requires OpenCode 2.4.5 or later. OpenCode 1 users should remain
+on an earlier plugin release. OpenCode installs npm plugins automatically.
 
 ## Local use
 
@@ -65,33 +66,7 @@ If you are not logged in, the plugin logs one warning and continues without uplo
 
 ## Distlang commands
 
-OpenCode commands are configured separately from plugins, so add command files to make the Distlang controls available in the TUI:
-
-`~/.config/opencode/commands/distlang-start.md`
-
-```md
----
-description: Sign in and enable Distlang Agent Debugger uploads
----
-```
-
-`~/.config/opencode/commands/distlang-stop.md`
-
-```md
----
-description: Disable Distlang Agent Debugger uploads and sign out
----
-```
-
-`~/.config/opencode/commands/distlang-status.md`
-
-```md
----
-description: Show Distlang Agent Debugger upload status
----
-```
-
-The plugin watches for these commands:
+The plugin registers these commands:
 
 - `/distlang-start`
 - `/distlang-stop`
@@ -107,7 +82,12 @@ The legacy compact command also remains supported:
 - `/distlang login`
 - `/distlang logout`
 
-Command results are written to the OpenCode app log, and also to the debug log file when enabled.
+If upgrading from the V1 plugin, remove or move the old `distlang*.md` command
+files from `~/.config/opencode/commands/` (and any project command directories).
+Those files override the plugin's command executors in OpenCode 2.
+
+Command results are written to the server log, and to the debug log file when
+enabled. This version does not show TUI toast notifications.
 
 If `/distlang-start` finds that Distlang auth is missing, the plugin starts `distlang helpers login`, which opens the browser login flow.
 
@@ -186,10 +166,10 @@ The repository includes a live local integration harness. It is not included in 
 The harness uses your existing local OpenCode auth to run the requested model. It does not read, copy, or print OpenCode credential files. It writes only a temporary OpenCode config that loads this local plugin source.
 
 ```bash
-npm run test:opencode -- --model openai/gpt-5.5
+npm run test:opencode -- --model <provider/model>
 ```
 
-If `--model` and `OPENCODE_MODEL` are omitted, the harness defaults to `openai/gpt-5.5`. Use any provider-qualified model ID shown by `opencode models`.
+If `--model` and `OPENCODE_MODEL` are omitted, the harness defaults to `openai/gpt-5.5`. Use a model available in your installation, as shown by `opencode models`.
 
 Useful flags:
 

@@ -1,56 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { extractDistlangInvocation } from "../src/command.js";
+import { commandInvocation, distlangCommandNames, distlangCommands, legacyCommandInvocation } from "../src/command.js";
 
-test("extracts explicit distlang slash commands", () => {
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang-start" }), {
+test("registers every distlang command with OpenCode", () => {
+  assert.deepEqual(distlangCommands.map((command) => command.name), [
+    "distlang-start",
+    "distlang-stop",
+    "distlang-status",
+    "distlang-view",
+    "distlang-view-local",
+  ]);
+  for (const command of distlangCommands) {
+    assert.ok(distlangCommandNames.includes(command.name));
+    assert.ok(command.description);
+    assert.ok(command.action);
+  }
+});
+
+test("passes command arguments through to the matching action", () => {
+  assert.deepEqual(commandInvocation({ name: "distlang-view", action: "view" }, "ses_123"), {
     name: "distlang",
-    args: [],
-    raw: "/distlang-start",
-    action: "start",
-  });
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang-stop" }), {
-    name: "distlang",
-    args: [],
-    raw: "/distlang-stop",
-    action: "stop",
-  });
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang-status" }), {
-    name: "distlang",
-    args: [],
-    raw: "/distlang-status",
-    action: "status",
-  });
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang-view ses_123" }), {
-    name: "distlang",
+    action: "view",
     args: ["ses_123"],
     raw: "/distlang-view ses_123",
-    action: "view",
   });
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang-view-local" }), {
+  assert.deepEqual(commandInvocation({ name: "distlang-status", action: "status" }, ""), {
     name: "distlang",
+    action: "status",
     args: [],
-    raw: "/distlang-view-local",
-    action: "view-local",
+    raw: "/distlang-status",
+  });
+  assert.deepEqual(commandInvocation({ name: "distlang-view", action: "view" }, undefined), {
+    name: "distlang",
+    action: "view",
+    args: [],
+    raw: "/distlang-view",
   });
 });
 
-test("keeps legacy distlang subcommand parsing", () => {
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang start" }), {
-    name: "distlang",
-    args: ["start"],
-    raw: "/distlang start",
-  });
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang view ses_123" }), {
-    name: "distlang",
-    args: ["view", "ses_123"],
-    raw: "/distlang view ses_123",
-  });
-  assert.deepEqual(extractDistlangInvocation({ text: "/distlang view-local" }), {
-    name: "distlang",
-    args: ["view-local"],
-    raw: "/distlang view-local",
-  });
-  assert.equal(extractDistlangInvocation({ text: "/distlang-restart" }), null);
+test("keeps the legacy /distlang subcommand form", () => {
+  assert.deepEqual(legacyCommandInvocation("status"), { name: "distlang", args: ["status"], raw: "/distlang status" });
+  assert.deepEqual(legacyCommandInvocation("  view   ses_123 "), { name: "distlang", args: ["view", "ses_123"], raw: "/distlang view ses_123" });
+  assert.deepEqual(legacyCommandInvocation("view-local"), { name: "distlang", args: ["view-local"], raw: "/distlang view-local" });
+  assert.deepEqual(legacyCommandInvocation(""), { name: "distlang", args: [], raw: "/distlang" });
 });

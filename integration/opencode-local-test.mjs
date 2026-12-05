@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -16,27 +16,36 @@ const model = opts.model || process.env.OPENCODE_MODEL || defaultModel;
 
 const opencodePath = findCommand("opencode");
 if (!opencodePath) {
-  fail("opencode is not installed or not on PATH.");
+  process.stderr.write("[opencode-it] opencode is not installed or not on PATH.\n");
+  process.exit(1);
 }
 
 class CleanupOnly extends Error {}
+// Thrown instead of exiting so the finally block can delete uploaded sessions
+// and keep temporary files when a check fails.
+class HarnessFailure extends Error {}
 
 const tempRoot = await mkdtemp(join(tmpdir(), "distlang-opencode-plugin-it-"));
 let uploadedSessionID = "";
 let shouldExitAfterCleanup = false;
+let failure = null;
+let run = null;
 
 try {
   const projectDir = join(tempRoot, "project");
   const configDir = join(tempRoot, "opencode-config");
-  const pluginsDir = join(configDir, "plugins");
   const pluginLogPath = join(tempRoot, "plugin.log");
   const pluginStatePath = join(tempRoot, "plugin-state.json");
   const pluginInstallDir = join(tempRoot, "distlang-plugin-bin");
   await mkdir(projectDir, { recursive: true });
-  await mkdir(pluginsDir, { recursive: true });
+  await mkdir(configDir, { recursive: true });
   await writeFile(join(projectDir, "README.md"), "# Distlang OpenCode integration fixture\n", "utf8");
-  await writeFile(join(configDir, "opencode.json"), "{\n  \"$schema\": \"https://opencode.ai/config.json\"\n}\n", "utf8");
-  await writeFile(join(pluginsDir, "distlang-local.mjs"), `export { default, DistlangAgentDebugger } from ${JSON.stringify(pathToFileURL(join(repoRoot, "src", "index.js")).href)};\n`, "utf8");
+  // OpenCode 2 loads the plugin straight from this repository directory.
+  await writeFile(
+    join(configDir, "opencode.json"),
+    `${JSON.stringify({ $schema: "https://opencode.ai/config.json", plugins: [repoRoot] }, null, 2)}\n`,
+    "utf8",
+  );
 
   runCommand("git", ["init", "-b", "main"], { cwd: projectDir, verbose: opts.verbose });
 
@@ -47,7 +56,6 @@ try {
   const env = {
     ...process.env,
     OPENCODE_CONFIG: join(configDir, "opencode.json"),
-    OPENCODE_CONFIG_DIR: configDir,
     DISTLANG_OPENCODE_DEBUG: "1",
     DISTLANG_OPENCODE_LOG_FILE: pluginLogPath,
     DISTLANG_OPENCODE_STATE_FILE: pluginStatePath,
@@ -57,14 +65,18 @@ try {
     env.DISTLANG_BIN = distlangPath;
   }
 
-  const args = ["run", "--dangerously-skip-permissions", "--model", model, prompt];
+  // A private server keeps the test away from the shared background service.
+  const args = ["run", "--standalone", "--auto", "--model", model, prompt];
   info(`running opencode with model ${model}`);
+  const launchedAt = Date.now();
   runCommand(opencodePath, args, { cwd: projectDir, env, verbose: opts.verbose, redact: true });
+  run = { project: basename(projectDir), targetFile, launchedAt };
 
   const pluginLog = await safeRead(pluginLogPath);
   assertIncludes(pluginLog, "Distlang OpenCode Agent Debugger plugin initialized", "plugin did not initialize");
-  assertIncludes(pluginLog, "message.part.updated observed", "plugin did not observe OpenCode text parts");
-  assertIncludes(pluginLog, "assistant message update observed", "plugin did not observe assistant message updates");
+  assertIncludes(pluginLog, "user message observed", "plugin did not observe the user prompt");
+  assertIncludes(pluginLog, "session.text.ended observed", "plugin did not observe OpenCode text parts");
+  assertIncludes(pluginLog, "assistant step finalized", "plugin did not observe model steps");
   assertIncludes(pluginLog, "tool.execute.after observed", "plugin did not observe tool execution steps");
   assertIncludes(pluginLog, targetFile, "plugin log did not include the unique prompt target");
   assertNoCredentialMarkers(pluginLog, "plugin log");
@@ -88,22 +100,22 @@ try {
     throw new CleanupOnly();
   }
 
-  const detail = await pollUploadedSession({ distlangPath, project: basename(projectDir), targetFile, startedAt: Date.now() - 5000, verbose: opts.verbose });
+  // A short run can start its session several seconds before the poll begins,
+  // so the lower bound is the moment opencode was launched.
+  const detail = await pollUploadedSession({ distlangPath, project: run.project, targetFile, startedAt: run.launchedAt, verbose: opts.verbose });
   uploadedSessionID = detail.session.id;
   assertUploadedPrompt(detail, targetFile);
   assertUploadedTelemetry(detail);
   info(`upload validation passed for session ${uploadedSessionID}`);
 } catch (error) {
   if (!(error instanceof CleanupOnly)) {
-    throw error;
+    failure = error;
   }
 } finally {
-  if (uploadedSessionID && !opts.keepSession) {
-    const distlangPath = findDistlangCommand();
-    if (distlangPath) {
-      distlangRequest(distlangPath, "DELETE", `/agent-debugger/v1/sessions/${encodeURIComponent(uploadedSessionID)}`, opts.verbose);
-      info(`deleted uploaded session ${uploadedSessionID}`);
-    }
+  try {
+    cleanup({ keepSession: opts.keepSession, verbose: opts.verbose });
+  } catch (error) {
+    process.stderr.write(`[opencode-it] cleanup failed: ${error.message || error}\n`);
   }
   if (opts.keepTemp) {
     info(`kept temp directory ${tempRoot}`);
@@ -113,8 +125,29 @@ try {
   }
 }
 
+if (failure) {
+  process.stderr.write(`[opencode-it] ${failure.message || failure}\n`);
+  process.exit(1);
+}
+
 if (shouldExitAfterCleanup) {
   process.exit(0);
+}
+
+// Deletes the uploaded session, including one a failed check left behind
+// before its ID was recorded.
+function cleanup({ keepSession, verbose }) {
+  const distlangPath = findDistlangCommand();
+  if (!distlangPath || keepSession) {
+    return;
+  }
+  if (!uploadedSessionID && run && failure && !(failure instanceof CleanupOnly)) {
+    uploadedSessionID = findUploadedSession({ distlangPath, ...run, verbose })?.session?.id || "";
+  }
+  if (uploadedSessionID) {
+    distlangRequest(distlangPath, "DELETE", `/agent-debugger/v1/sessions/${encodeURIComponent(uploadedSessionID)}`, verbose);
+    info(`deleted uploaded session ${uploadedSessionID}`);
+  }
 }
 
 function parseArgs(args) {
@@ -137,7 +170,8 @@ function parseArgs(args) {
       printUsage();
       process.exit(0);
     } else {
-      fail(`Unknown argument: ${arg}`);
+      process.stderr.write(`[opencode-it] Unknown argument: ${arg}\n`);
+      process.exit(1);
     }
   }
   return parsed;
@@ -195,24 +229,44 @@ function distlangRequest(distlangPath, method, path, verbose) {
 async function pollUploadedSession({ distlangPath, project, targetFile, startedAt, verbose }) {
   const deadline = Date.now() + 65000;
   while (Date.now() < deadline) {
-    const list = distlangRequest(distlangPath, "GET", `/agent-debugger/v1/sessions?source=opencode&project=${encodeURIComponent(project)}&limit=10`, verbose);
-    for (const session of list.sessions || []) {
-      const started = Date.parse(session.started_at || "");
-      if (Number.isFinite(started) && started < startedAt) {
-        continue;
-      }
-      const detail = distlangRequest(distlangPath, "GET", `/agent-debugger/v1/sessions/${encodeURIComponent(session.id)}`, verbose);
-      if (JSON.stringify(detail).includes(targetFile)) {
-        return detail;
-      }
+    const detail = findUploadedSession({ distlangPath, project, targetFile, startedAt, verbose });
+    if (detail) {
+      return detail;
     }
     await sleep(2000);
   }
   fail(`uploaded Agent Debugger session containing ${targetFile} did not appear before timeout`);
 }
 
+function findUploadedSession({ distlangPath, project, targetFile, startedAt, verbose }) {
+  const list = distlangRequest(distlangPath, "GET", `/agent-debugger/v1/sessions?source=opencode&project=${encodeURIComponent(project)}&limit=10`, verbose);
+  for (const session of list.sessions || []) {
+    const started = Date.parse(session.started_at || "");
+    if (Number.isFinite(started) && started < startedAt) {
+      continue;
+    }
+    const detail = distlangRequest(distlangPath, "GET", `/agent-debugger/v1/sessions/${encodeURIComponent(session.id)}`, verbose);
+    if (JSON.stringify(detail).includes(targetFile)) {
+      return detail;
+    }
+  }
+  return null;
+}
+
+// The session detail nests interactions inside `session` and steps inside each
+// interaction. The flat `interactions` and `steps` form is accepted as well.
+function uploadedInteractions(detail) {
+  if (Array.isArray(detail?.session?.interactions)) return detail.session.interactions;
+  return Array.isArray(detail?.interactions) ? detail.interactions : [];
+}
+
+function uploadedSteps(detail, interaction) {
+  if (Array.isArray(interaction?.steps)) return interaction.steps;
+  return (Array.isArray(detail?.steps) ? detail.steps : []).filter((step) => step.interaction_id === interaction.id);
+}
+
 function assertUploadedPrompt(detail, targetFile) {
-  const interactions = Array.isArray(detail.interactions) ? detail.interactions : [];
+  const interactions = uploadedInteractions(detail);
   assert.ok(interactions.length > 0, "uploaded session has no interactions");
   const match = interactions.find((interaction) => String(interaction.prompt || "").includes(targetFile));
   assert.ok(match, "uploaded interactions did not include the typed OpenCode prompt");
@@ -227,13 +281,13 @@ function assertUploadedPrompt(detail, targetFile) {
 function assertUploadedTelemetry(detail) {
   const session = detail.session || {};
   assert.ok((session.input_tokens || 0) + (session.output_tokens || 0) + (session.reasoning_tokens || 0) + (session.cached_tokens || 0) > 0, "uploaded session token totals are zero");
-  const interactions = Array.isArray(detail.interactions) ? detail.interactions : [];
-  const steps = Array.isArray(detail.steps) ? detail.steps : [];
+  const interactions = uploadedInteractions(detail);
+  const steps = interactions.flatMap((interaction) => uploadedSteps(detail, interaction));
   const llmStep = steps.find((step) => step.kind === "llm_call");
   assert.ok(llmStep, "uploaded session has no llm_call step");
   assert.ok(String(llmStep.model || "").trim(), "uploaded llm_call step has no model");
   const multiStepInteraction = interactions.find((interaction) => {
-    const interactionSteps = steps.filter((step) => step.interaction_id === interaction.id);
+    const interactionSteps = uploadedSteps(detail, interaction);
     const kinds = new Set(interactionSteps.map((step) => step.kind));
     return interactionSteps.length >= 2 && kinds.has("llm_call") && (kinds.has("tool_call") || kinds.has("file_edit"));
   });
@@ -314,6 +368,5 @@ function info(message) {
 }
 
 function fail(message) {
-  process.stderr.write(`[opencode-it] ${message}\n`);
-  process.exit(1);
+  throw new HarnessFailure(message);
 }

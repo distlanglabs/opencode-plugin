@@ -1,90 +1,60 @@
-function configuredValue(value, fallback = "") {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : fallback;
+// Distlang slash commands. OpenCode 2 runs a plugin command's executor instead of
+// sending the prompt to the model, so no hook interception is needed.
+
+export const distlangCommandNames = ["distlang-start", "distlang-stop", "distlang-status", "distlang-view", "distlang-view-local", "distlang"];
+
+export const distlangCommands = [
+  {
+    name: "distlang-start",
+    description: "Sign in and enable Distlang Agent Debugger uploads",
+    action: "start",
+  },
+  {
+    name: "distlang-stop",
+    description: "Disable Distlang Agent Debugger uploads and sign out",
+    action: "stop",
+  },
+  {
+    name: "distlang-status",
+    description: "Show Distlang Agent Debugger upload status",
+    action: "status",
+  },
+  {
+    name: "distlang-view",
+    description: "Open the current Agent Debugger session in the browser",
+    action: "view",
+  },
+  {
+    name: "distlang-view-local",
+    description: "Start or open the local Distlang Agent Debugger",
+    action: "view-local",
+  },
+];
+
+export function splitArguments(text) {
+  if (Array.isArray(text)) {
+    return text.map((entry) => String(entry ?? "").trim()).filter(Boolean);
+  }
+  return typeof text === "string" ? text.trim().split(/\s+/).filter(Boolean) : [];
 }
 
-function splitCommandText(value) {
-  const trimmed = configuredValue(value, "");
-  if (!trimmed.startsWith("/")) {
-    return null;
-  }
-  const parts = trimmed.slice(1).trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) {
-    return null;
-  }
+// /distlang-view ses_123 -> { action: "view", args: ["ses_123"] }
+export function commandInvocation(command, text) {
+  const args = splitArguments(text);
   return {
-    name: parts[0].toLowerCase(),
-    args: parts.slice(1),
-    raw: trimmed,
+    name: "distlang",
+    action: command.action,
+    args,
+    raw: args.length > 0 ? `/${command.name} ${args.join(" ")}` : `/${command.name}`,
   };
 }
 
-function normalizeArgs(value) {
-  if (Array.isArray(value)) {
-    return value.map((entry) => configuredValue(entry, "")).filter(Boolean);
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    return value.trim().split(/\s+/).filter(Boolean);
-  }
-  return [];
-}
-
-function commandLike(entry) {
-  if (!entry || typeof entry !== "object") {
-    return null;
-  }
-  const directName = configuredValue(entry.name, configuredValue(entry.command, configuredValue(entry.id, configuredValue(entry.slug, "")))).replace(/^\//, "").toLowerCase();
-  const args = normalizeArgs(entry.args ?? entry.arguments ?? entry.argv);
-  if (directName) {
-    return {
-      name: directName,
-      args,
-      raw: configuredValue(entry.raw, args.length > 0 ? `/${directName} ${args.join(" ")}` : `/${directName}`),
-    };
-  }
-  const text = splitCommandText(configuredValue(entry.text, configuredValue(entry.input, configuredValue(entry.value, configuredValue(entry.prompt, "")))));
-  if (text) {
-    return text;
-  }
-  return null;
-}
-
-export function extractDistlangInvocation(input) {
-  const candidates = [
-    input,
-    input?.event,
-    input?.properties,
-    input?.command,
-    input?.info,
-    input?.properties,
-    input?.payload,
-  ];
-  for (const candidate of candidates) {
-    const parsed = commandLike(candidate);
-    const invocation = distlangInvocation(parsed);
-    if (invocation) {
-      return invocation;
-    }
-  }
-
-  const directText = splitCommandText(configuredValue(input?.commandLine, configuredValue(input?.text, configuredValue(input?.input, configuredValue(input?.raw, "")))));
-  return distlangInvocation(directText);
-}
-
-function distlangInvocation(parsed) {
-  if (!parsed) {
-    return null;
-  }
-  if (parsed.name === "distlang") {
-    return parsed;
-  }
-  const action = parsed.name.startsWith("distlang-") ? parsed.name.slice("distlang-".length) : "";
-  if (action === "start" || action === "stop" || action === "status" || action === "view" || action === "view-local") {
-    return {
-      ...parsed,
-      name: "distlang",
-      action,
-      raw: parsed.raw || `/${parsed.name}`,
-    };
-  }
-  return null;
+// /distlang status | start | stop | login | logout | view [session-id] | view-local
+export function legacyCommandInvocation(text) {
+  const args = splitArguments(text);
+  return {
+    name: "distlang",
+    args,
+    raw: args.length > 0 ? `/distlang ${args.join(" ")}` : "/distlang",
+  };
 }

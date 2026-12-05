@@ -189,6 +189,9 @@ export async function runDistlang(args, options = {}) {
   return execFileAsync(resolved.path, args, {
     env: process.env,
     maxBuffer: 16 * 1024 * 1024,
+    // OpenCode stops a private server by signalling its process group. A CLI in
+    // its own group survives that, so an upload started at shutdown can finish.
+    ...(process.platform === "win32" ? {} : { detached: true }),
     ...execOptions,
   });
 }

@@ -333,8 +333,14 @@ export function createRecorder({ project, directory, initialPrompt = "" }) {
       finalized: false,
     };
     const tokens = tokensFromMessage(info);
-    if (existing.firstTokenAt == null && tokens.output > 0) {
-      existing.firstTokenAt = now;
+    // A caller that reports first-token timing passes `firstTokenAt` (ms, or null
+    // when no first token was observed). Other callers keep the token heuristic.
+    if (existing.firstTokenAt == null) {
+      if (info && "firstTokenAt" in info) {
+        existing.firstTokenAt = Number.isFinite(info.firstTokenAt) ? info.firstTokenAt : null;
+      } else if (tokens.output > 0) {
+        existing.firstTokenAt = now;
+      }
     }
     existing.provider = assistantProvider(info);
     existing.model = assistantModel(info);
@@ -499,6 +505,10 @@ export function createRecorder({ project, directory, initialPrompt = "" }) {
     return payload;
   }
 
+  function discardSession(sessionID) {
+    sessions.delete(configuredValue(sessionID, ""));
+  }
+
   function snapshotSession(sessionID, result = "success", endedAtMs = Date.now()) {
     const recorder = sessions.get(sessionID);
     if (!recorder) {
@@ -523,12 +533,7 @@ export function createRecorder({ project, directory, initialPrompt = "" }) {
     }
     const recorder = ensureSession(id, Date.now());
     const entries = Array.isArray(system) ? system : [];
-    recorder.systemContributors = entries.map((text, index) => contextContributor({
-      category: index === 0 ? "system_prompt" : "instructions",
-      label: index === 0 ? "OpenCode system prompt" : `System instruction ${index + 1}`,
-      source: "opencode.system",
-      text: String(text || ""),
-    })).filter((item) => item.char_count > 0);
+    recorder.systemContributors = entries.map((entry, index) => contextContributor(systemContributorInput(entry, index))).filter((item) => item.char_count > 0);
     return { sessionID: id, details: recorder.systemContributors.length };
   }
 
@@ -546,6 +551,24 @@ export function createRecorder({ project, directory, initialPrompt = "" }) {
     finalizeSession,
     snapshotSession,
     observeSystemPrompt,
+    discardSession,
+  };
+}
+
+function systemContributorInput(entry, index) {
+  if (entry && typeof entry === "object") {
+    return {
+      category: configuredValue(entry.category, "instructions"),
+      label: configuredValue(entry.label, `System instruction ${index + 1}`),
+      source: configuredValue(entry.source, "opencode.system"),
+      text: String(entry.text || ""),
+    };
+  }
+  return {
+    category: index === 0 ? "system_prompt" : "instructions",
+    label: index === 0 ? "OpenCode system prompt" : `System instruction ${index + 1}`,
+    source: "opencode.system",
+    text: String(entry || ""),
   };
 }
 
