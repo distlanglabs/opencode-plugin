@@ -20,10 +20,12 @@ on an earlier plugin release. OpenCode installs npm plugins automatically.
 
 ## Local use
 
-The plugin uses `distlang` only for two things:
+The plugin uses `distlang` for authentication, API requests, and the local MCP
+server:
 
 - `distlang helpers auth status --json`
 - `distlang helpers request ...`
+- `distlang mcp`
 
 If `distlang` is not already available, the plugin can install a managed copy automatically.
 
@@ -104,11 +106,19 @@ Commands:
 
 - `/distlang-status`: show whether uploads are enabled, whether auth is available, and whether recent Agent Debugger sessions are visible
 - `/distlang-start`: sign in if needed and enable Agent Debugger uploads
-- `/distlang-stop`: disable Agent Debugger uploads and sign out of Distlang
+- `/distlang-stop`: disable Agent Debugger uploads without signing out
 - `/distlang-view [session-id]`: open the latest uploaded OpenCode Agent Debugger session, the provided session id, or the Agent Debugger overview when no session is available yet
 - `/distlang-view-local`: start/open the local Agent Debugger without requiring Distlang login
 
 Legacy aliases remain available: `/distlang status`, `/distlang start`, `/distlang stop`, `/distlang login`, `/distlang logout`, and `/distlang view-local`.
+
+Capture is off by default for new installations; existing explicit settings are
+preserved. `/distlang-start` checks login before enabling capture and registers
+the local, read-only MCP server when the resolved CLI supports `distlang mcp`.
+An older CLI continues to work for capture but cannot provide MCP; update the
+CLI or set `DISTLANG_BIN` to a compatible binary. A user-configured MCP server
+named `distlang` is never overwritten. `/distlang-stop` does not disconnect an
+already connected MCP server; use OpenCode's `/mcps` controls for that.
 
 If Distlang cloud login is unavailable, the plugin attempts to save session snapshots to the local Agent Debugger instead of dropping them. The local fallback expects `distlang-agent-debugger` to be installed and available on `PATH`, or configured with `DISTLANG_AGENT_DEBUGGER_BIN`.
 

@@ -196,6 +196,15 @@ export async function runDistlang(args, options = {}) {
   });
 }
 
+export async function supportsDistlangMcp(binaryPath) {
+  try {
+    const { stdout } = await execFileAsync(binaryPath, ["mcp", "--help"], { timeout: 5000 });
+    return stdout.includes("distlang mcp");
+  } catch {
+    return false;
+  }
+}
+
 export function distlangCommandInfo() {
   return {
     bin: distlangBinary(),

@@ -8,7 +8,7 @@ function configuredValue(value, fallback = "") {
 
 function defaultState() {
   return {
-    enabled: true,
+    enabled: false,
     updated_at: null,
   };
 }
@@ -27,7 +27,7 @@ export async function readPluginState() {
     const raw = await fs.readFile(filePath, "utf8");
     const parsed = JSON.parse(raw);
     return {
-      enabled: parsed && parsed.enabled === false ? false : true,
+      enabled: parsed?.enabled === true,
       updated_at: typeof parsed?.updated_at === "string" && parsed.updated_at.trim() !== "" ? parsed.updated_at : null,
     };
   } catch (error) {

@@ -6,7 +6,7 @@ import path from "node:path";
 import { createRecorder, extractSessionTitle } from "./recorder.js";
 import { createV2Bridge } from "./v2.js";
 import { commandInvocation, distlangCommands, legacyCommandInvocation } from "./command.js";
-import { distlangCommandInfo, ensureLocalAgentDebugger, fetchAgentDebuggerSessions, fetchLocalAgentDebuggerSessions, getAuthStatus, localAgentDebuggerUrl, loginWithDistlang, logoutWithDistlang, resolveDistlangBinary, uploadAgentDebuggerPayload, uploadLocalAgentDebuggerPayload } from "./distlang.js";
+import { distlangCommandInfo, ensureLocalAgentDebugger, fetchAgentDebuggerSessions, fetchLocalAgentDebuggerSessions, getAuthStatus, localAgentDebuggerUrl, loginWithDistlang, logoutWithDistlang, resolveDistlangBinary, supportsDistlangMcp, uploadAgentDebuggerPayload, uploadLocalAgentDebuggerPayload } from "./distlang.js";
 import { pluginStatePath, readPluginState, writePluginState } from "./state.js";
 
 // Server events the plugin records. Anything else on the event stream is ignored.
@@ -84,6 +84,18 @@ export default Plugin.define({
     let loggedInit = false;
     let authWarningLogged = false;
     let distlangMissingLogged = false;
+    let mcpBinary = "";
+    if ((await readPluginState()).enabled) {
+      const resolved = await resolveDistlangBinary({ installIfMissing: false }).catch(() => null);
+      if (resolved && await supportsDistlangMcp(resolved.path)) mcpBinary = resolved.path;
+    }
+    await ctx.mcp.transform((editor) => {
+      // Never overwrite a user-configured server.
+      if (mcpBinary && !editor.get("distlang")) {
+        editor.set("distlang", { type: "local", command: [mcpBinary, "mcp"] });
+      }
+    });
+    if (mcpBinary) await ctx.mcp.reload().catch(() => {});
 
     async function log(level, message, extra = undefined) {
       const line = JSON.stringify({
@@ -210,8 +222,8 @@ export default Plugin.define({
 
     async function handleDistlangCommand(invocation, source) {
       const requestedAction = configuredValue(invocation.action, configuredValue(invocation.args[0], "status")).toLowerCase();
-      const action = requestedAction === "login" ? "start" : requestedAction === "logout" ? "stop" : requestedAction;
-      if (!["status", "start", "stop", "view", "view-local"].includes(action)) {
+      const action = requestedAction;
+      if (!["status", "start", "stop", "login", "logout", "view", "view-local"].includes(action)) {
         await logCommandResult("warn", "Unknown Distlang command. Use /distlang-status, /distlang-start, /distlang-stop, /distlang-view, or /distlang-view-local", {
           source,
           action: requestedAction,
@@ -219,22 +231,38 @@ export default Plugin.define({
         });
         return;
       }
-      if (action === "start") {
-        const state = await writePluginState(true);
+      if (action === "start" || action === "login") {
+        const stateBefore = await readPluginState();
         authWarningLogged = false;
         let resolved = null;
         let auth = null;
         try {
           resolved = await resolveDistlangBinary({ installIfMissing: true });
         } catch (error) {
-          await logCommandResult("warn", "Distlang uploads enabled, but distlang install/resolve failed", { source, action, error: String(error) });
+          await logCommandResult("warn", "Distlang install/resolve failed; capture state unchanged", { source, action, error: String(error) });
           return;
         }
         try {
-          auth = await ensureCommandAuth(source, action, state, resolved);
+          auth = await ensureCommandAuth(source, action, stateBefore, resolved);
+          if (!auth?.ok || !auth?.logged_in) throw new Error("Distlang login was not completed");
         } catch (error) {
-          await logCommandResult("warn", "Distlang uploads enabled, but auth check failed", { source, action, state, distlang: resolved, error: String(error) });
+          await logCommandResult("warn", "Distlang login failed; capture state unchanged", { source, action, state: stateBefore, distlang: resolved, error: String(error) });
           return;
+        }
+        if (action === "login") {
+          await logCommandResult("info", "Signed in to Distlang", { source, action });
+          return;
+        }
+        const state = await writePluginState(true);
+        if (await supportsDistlangMcp(resolved.path)) {
+          mcpBinary = resolved.path;
+          try {
+            await ctx.mcp.reload();
+          } catch (error) {
+            await logCommandResult("warn", "Capture enabled, but MCP reload failed", { source, action, error: String(error) });
+          }
+        } else {
+          await logCommandResult("warn", "Capture enabled, but this Distlang CLI does not support MCP; install a version with distlang mcp", { source, action });
         }
         await logCommandResult("info", "Distlang Agent Debugger uploads enabled", {
           source,
@@ -249,18 +277,21 @@ export default Plugin.define({
       if (action === "stop") {
         const state = await writePluginState(false);
         authWarningLogged = false;
+        await logCommandResult("info", "Distlang Agent Debugger uploads disabled; still signed in", { source, action, state });
+        return;
+      }
+      if (action === "logout") {
         try {
-          const resolved = await resolveDistlangBinary({ installIfMissing: true });
           await logoutWithDistlang();
-          await logCommandResult("info", "Distlang Agent Debugger uploads disabled and signed out", { source, action, state, distlang: resolved });
+          await logCommandResult("info", "Signed out of Distlang", { source, action });
         } catch (error) {
-          await logCommandResult("warn", "Distlang Agent Debugger uploads disabled, but sign out failed", { source, action, state, error: String(error) });
+          await logCommandResult("warn", "Distlang sign out failed", { source, action, error: String(error) });
         }
         return;
       }
 
       if (action === "view-local") {
-        const state = await writePluginState(true);
+        const state = await readPluginState();
         authWarningLogged = false;
         let local = null;
         let sessions = null;

@@ -11,7 +11,7 @@ export const distlangCommands = [
   },
   {
     name: "distlang-stop",
-    description: "Disable Distlang Agent Debugger uploads and sign out",
+    description: "Disable Distlang Agent Debugger uploads",
     action: "stop",
   },
   {

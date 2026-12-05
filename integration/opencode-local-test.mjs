@@ -39,6 +39,7 @@ try {
   const pluginInstallDir = join(tempRoot, "distlang-plugin-bin");
   await mkdir(projectDir, { recursive: true });
   await mkdir(configDir, { recursive: true });
+  await writeFile(pluginStatePath, JSON.stringify({ enabled: true }), "utf8");
   await writeFile(join(projectDir, "README.md"), "# Distlang OpenCode integration fixture\n", "utf8");
   // OpenCode 2 loads the plugin straight from this repository directory.
   await writeFile(
