@@ -3,7 +3,7 @@ import { appendFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { createRecorder, extractSessionTitle } from "./recorder.js";
+import { createRecorder, extractSessionTitle, parseModelIdentities } from "./recorder.js";
 import { createV2Bridge } from "./v2.js";
 import { commandInvocation, distlangCommands, legacyCommandInvocation } from "./command.js";
 import { distlangCommandInfo, ensureLocalAgentDebugger, fetchAgentDebuggerSessions, fetchLocalAgentDebuggerSessions, getAuthStatus, localAgentDebuggerUrl, loginWithDistlang, logoutWithDistlang, resolveDistlangBinary, supportsDistlangMcp, uploadAgentDebuggerPayload, uploadLocalAgentDebuggerPayload } from "./distlang.js";
@@ -73,7 +73,11 @@ export default Plugin.define({
   id: "distlang-agent-debugger",
   async setup(ctx) {
     const debug = debugEnabled();
-    const recorder = createRecorder({ project: undefined, directory: ctx.location.directory });
+    const recorder = createRecorder({
+      project: undefined,
+      directory: ctx.location.directory,
+      modelIdentities: parseModelIdentities(process.env.DISTLANG_MODEL_IDENTITIES),
+    });
     const bridge = createV2Bridge(recorder);
     const controller = new AbortController();
     const pendingUploads = new Set();

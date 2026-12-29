@@ -32,7 +32,39 @@ const extensionLanguages = {
   ".yml": "yaml",
 };
 
-export function createRecorder({ project, directory, initialPrompt = "" }) {
+// These are user declarations, never evidence of the weights loaded by a server.
+export function parseModelIdentities(value) {
+  if (!value) return [];
+  let entries;
+  try { entries = JSON.parse(value); } catch { return []; }
+  if (!Array.isArray(entries)) return [];
+  const result = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const { provider, model, repository, revision, adapter } = entry;
+    if (typeof provider !== "string" || !provider.trim() || typeof model !== "string" || !model.trim()
+      || typeof repository !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repository)
+      || typeof revision !== "string" || !/^[a-f0-9]{40}$/.test(revision)) return [];
+    if (!Object.hasOwn(entry, "adapter")) return [];
+    if (adapter != null && (!adapter || typeof adapter !== "object" || Array.isArray(adapter)
+      || typeof adapter.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(adapter.sha256))) return [];
+    const key = JSON.stringify([provider.trim(), model.trim()]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    result.push({
+      provider: provider.trim(), model: model.trim(),
+      identity: {
+        source: "huggingface", repository, revision,
+        adapter: adapter == null ? null : { sha256: adapter.sha256 },
+        confidence: "declared",
+      },
+    });
+  }
+  return result;
+}
+
+export function createRecorder({ project, directory, initialPrompt = "", modelIdentities = [] }) {
   const projectName = deriveProjectName(project, directory);
   const initialMode = inferInteractionMode(initialPrompt);
   const configuredInitialPrompt = sanitizeDebuggerText(initialPrompt);
@@ -352,6 +384,7 @@ export function createRecorder({ project, directory, initialPrompt = "" }) {
       const parentMessageID = parentID || recorder.interactionUserMessages.get(targetInteraction.id) || null;
       const loopIteration = targetInteraction.steps.filter((step) => step.kind === "llm_call").length + 1;
       const previousToolStep = findPreviousToolStep(targetInteraction, id);
+      const modelIdentity = modelIdentities.find((entry) => entry.provider === existing.provider && entry.model === existing.model)?.identity;
       const llmStep = addStep(recorder, targetInteraction, {
         id: `${recorder.id}:step:llm:${safeID(id)}`,
         kind: "llm_call",
@@ -375,6 +408,7 @@ export function createRecorder({ project, directory, initialPrompt = "" }) {
           message_id: id,
           parent_message_id: parentMessageID,
           loop_iteration: loopIteration,
+          ...(modelIdentity ? { model_identity: modelIdentity } : {}),
           caused_by: previousToolStep ? {
             type: "tool_result",
             step_id: previousToolStep.id,

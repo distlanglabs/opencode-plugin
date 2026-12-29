@@ -122,6 +122,28 @@ already connected MCP server; use OpenCode's `/mcps` controls for that.
 
 If Distlang cloud login is unavailable, the plugin attempts to save session snapshots to the local Agent Debugger instead of dropping them. The local fallback expects `distlang-agent-debugger` to be installed and available on `PATH`, or configured with `DISTLANG_AGENT_DEBUGGER_BIN`.
 
+## Declared model identity
+
+Optionally set `DISTLANG_MODEL_IDENTITIES` in the OpenCode server's environment
+to a JSON array. Each entry matches the exact OpenCode provider and model IDs;
+only matching LLM calls carry the declaration:
+
+```bash
+export DISTLANG_MODEL_IDENTITIES='[{"provider":"modal","model":"YOUR_ENDPOINT_MODEL_ID","repository":"zai-org/GLM-5.4","revision":"e123c583d8cea643b7fec941d9b4b925a4ca4c2b","adapter":null}]'
+```
+
+Use `"adapter":{"sha256":"<64 lowercase hex characters>"}` for an adapter
+artifact, or `null` to declare that there is none. The revision must be a full
+40-character lowercase Hugging Face commit SHA. Multiple entries may identify
+different models; duplicate provider/model pairs or invalid entries disable the
+entire configuration. Do not put credentials in this setting. Changes require a
+new plugin instance; for an isolated run, use `opencode run --standalone`.
+
+The identity is stored under each LLM step's `payload_json.model_identity` with
+`confidence: "declared"`. It is supplied by the user and **does not verify**
+the server's loaded weights or adapter. Omit the setting when the identity is
+unknown. Agent Debugger's dashboard may not yet display these fields.
+
 ## Debugging
 
 ```bash

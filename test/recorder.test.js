@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRecorder, extractSessionTitle } from "../src/recorder.js";
+import { createRecorder, extractSessionTitle, parseModelIdentities } from "../src/recorder.js";
+
+test("declared identities are matched per call and never attributed to other models", () => {
+  const revision = "e123c583d8cea643b7fec941d9b4b925a4ca4c2b";
+  const adapterHash = "a".repeat(64);
+  const config = [
+    { provider: "modal", model: "base", repository: "zai-org/GLM-5.4", revision, adapter: null },
+    { provider: "modal", model: "adapted", repository: "zai-org/GLM-5.4", revision, adapter: { sha256: adapterHash } },
+  ];
+  const recorder = createRecorder({ directory: "/tmp/fixture", modelIdentities: parseModelIdentities(JSON.stringify(config)) });
+  recorder.observeUserMessage({ info: { id: "u", sessionID: "s", role: "user", content: "test" } });
+  for (const [id, providerID, modelID] of [["a", "modal", "base"], ["b", "modal", "adapted"], ["c", "openai", "base"]]) {
+    recorder.observeAssistantMessage({ info: { id, sessionID: "s", role: "assistant", providerID, modelID, status: "completed" } });
+  }
+  const steps = recorder.snapshotSession("s", "success", Date.now()).interactions[0].steps;
+  assert.deepEqual(steps[0].payload_json.model_identity, { source: "huggingface", repository: "zai-org/GLM-5.4", revision, adapter: null, confidence: "declared" });
+  assert.deepEqual(steps[1].payload_json.model_identity.adapter, { sha256: adapterHash });
+  assert.equal(steps[2].payload_json.model_identity, undefined);
+  assert.equal(steps[0].model, "base");
+});
+
+test("identity configuration fails closed for invalid, ambiguous, or incomplete entries", () => {
+  const entry = { provider: "modal", model: "m", repository: "org/model", revision: "a".repeat(40), adapter: null };
+  for (const value of ["{", "{}", JSON.stringify([{ ...entry, revision: "main" }]), JSON.stringify([entry, entry]), JSON.stringify([{ ...entry, adapter: { sha256: "bad" } }]), JSON.stringify([{ provider: "p", model: "m", repository: "o/m", revision: "a".repeat(40) }])]) {
+    assert.deepEqual(parseModelIdentities(value), []);
+  }
+});
 
 test("captures OpenCode title, token usage, context, and sanitized text", () => {
   const recorder = createRecorder({ project: { name: "fixture" }, directory: "/tmp/fixture" });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRecorder } from "../src/recorder.js";
+import { createRecorder, parseModelIdentities } from "../src/recorder.js";
 import { createV2Bridge, systemContributors } from "../src/v2.js";
 
 // Event and hook shapes below are the ones OpenCode 2.4 sends.
@@ -19,6 +19,19 @@ function createFixture() {
 function usage(input, output, cacheRead = 0) {
   return { input, output, reasoning: 0, cache: { read: cacheRead, write: 0 } };
 }
+
+test("OpenCode 2 step events preserve the matching declared identity", () => {
+  const revision = "e123c583d8cea643b7fec941d9b4b925a4ca4c2b";
+  const modelIdentities = parseModelIdentities(JSON.stringify([{ provider: "modal", model: "endpoint", repository: "zai-org/GLM-5.4", revision, adapter: null }]));
+  const recorder = createRecorder({ directory, modelIdentities });
+  const bridge = createV2Bridge(recorder);
+  bridge.prompt({ sessionID, messageID: userID, prompt: { text: "Hello" } });
+  bridge.stepStarted({ created: started, data: { sessionID, assistantMessageID: assistantID, model: { providerID: "modal", id: "endpoint" }, started } });
+  bridge.stepEnded({ created: started + 30, data: { sessionID, assistantMessageID: assistantID, finish: "stop", tokens: usage(10, 2) } });
+  const step = recorder.snapshotSession(sessionID, "success", started + 40).interactions[0].steps[0];
+  assert.equal(step.payload_json.model_identity.revision, revision);
+  assert.equal(step.payload_json.model_identity.confidence, "declared");
+});
 
 test("records a prompt, a tool call, a file edit, and the model call that requested them", () => {
   const { recorder, bridge } = createFixture();
